@@ -1,0 +1,110 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:6.2.0
+    container_name: zookeeper_cdc
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    networks:
+      - app-network-cdc
+
+  kafka:
+    image: confluentinc/cp-kafka:6.2.0
+    container_name: kafka_cdc
+    ports:
+      - '9092:9092'
+    environment:
+      - KAFKA_ZOOKEEPER_CONNECT=zookeeper_cdc:2181
+      - KAFKA_BROKER_ID=1
+      - KAFKA_LISTENERS=PLAINTEXT://0.0.0.0:9092
+      - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka_cdc:9092
+      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+      
+    networks:
+      - app-network-cdc
+
+  postgres_cdc:
+    image: debezium/postgres:13
+    platform: linux/amd64
+    container_name: postgres_cdc
+    ports:
+      - "5433:5432"
+    environment:
+      - POSTGRES_USER=user_lab
+      - POSTGRES_PASSWORD=userlab1234
+      - POSTGRES_DB=source_db
+    networks:
+      - app-network-cdc
+
+  mysql:
+    image: bitnami/mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - ./db_movies_neflix_transact.sql:/docker-entrypoint-initdb.d/db_movies_neflix_transact.sql
+    ports:
+      - "3307:3306"
+    networks:
+      - app-network-cdc
+
+  connect_cdc:
+    image: debezium/connect:2.5
+    platform: linux/amd64
+    container_name: connect_cdc
+    depends_on:
+      - kafka
+    ports:
+      - "8083:8083"
+    environment:
+      BOOTSTRAP_SERVERS: 'kafka_cdc:9092'
+      GROUP_ID: 1
+      CONFIG_STORAGE_TOPIC: my_connect_configs
+      OFFSET_STORAGE_TOPIC: my_connect_offsets
+      STATUS_STORAGE_TOPIC: my_connect_statuses
+    networks:
+      - app-network-cdc
+
+  spark-master:
+    image: 'bitnami/spark:latest'
+    container_name: spark-master-cdc
+    ports:
+      - '8080:8080'
+      - '7077:7077'
+    environment:
+      - SPARK_MODE=master
+      - SPARK_OPTS=--conf spark.jars.packages=org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,org.postgresql:postgresql:42.5.0,mysql:mysql-connector-java:8.0.28
+    networks:
+      - app-network-cdc
+
+  spark-worker:
+    image: 'bitnami/spark:latest'
+    container_name: spark-worker-cdc
+    depends_on:
+      - spark-master
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_OPTS=--conf spark.jars.packages=org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,org.postgresql:postgresql:42.5.0,mysql:mysql-connector-java:8.0.28
+    networks:
+      - app-network-cdc
+
+  jupyter:
+    image: 'jupyter/pyspark-notebook:latest'
+    container_name: jupyter_cdc
+    ports:
+      - '8888:8888'
+      - '4040:4040'
+    volumes:
+      - ./spark-app:/home/jovyan/work
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - SPARK_OPTS=--master spark://spark-master:7077 --conf spark.driver.host=localhost --conf spark.jars.packages=org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,org.postgresql:postgresql:42.5.0,mysql:mysql-connector-java:8.0.28
+    command: start-notebook.sh --NotebookApp.token=''
+    networks:
+      - app-network-cdc
+
+networks:
+  app-network-cdc:
+    driver: bridge
